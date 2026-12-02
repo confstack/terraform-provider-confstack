@@ -1,0 +1,28 @@
+# Contract for this blueprint's resolved configuration.
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Example blueprint configuration
+type: object
+additionalProperties: false
+required: [region, network, db]
+properties:
+  region:
+    type: string
+    description: AWS region the blueprint deploys to.
+  replicas:
+    type: integer
+    minimum: 1
+  network:
+    $ref: ./common/network.yaml
+  db:
+    type: object
+    additionalProperties: false
+    required: [host, password]
+    properties:
+      host: { type: string }
+      port: { type: integer }
+      password:
+        # Secrets resolve as strings: constrain them with type: string (and pattern/minLength).
+        type: string
+        minLength: 12
+  tags:
+    $ref: ./common/tags.yaml

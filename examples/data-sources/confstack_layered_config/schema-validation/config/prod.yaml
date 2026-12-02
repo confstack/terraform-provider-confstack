@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=../schemas/blueprint.yaml
+replicas: 4
+tags:
+  environment: prod

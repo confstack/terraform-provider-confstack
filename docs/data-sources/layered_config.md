@@ -405,6 +405,136 @@ Glob expansion rules:
 - Directories are never matched, only files.
 - Plain bracket syntax like `config[pro].yaml` is treated as a glob character class. Use `literal:...` for exact filenames like `config[prod].yaml`.
 
+## Schema Validation
+
+Set `schema_file` to a JSON Schema (JSON or YAML) and the fully resolved configuration — after merge, inheritance, and secret resolution, with real secret values — is validated on every read. All violations are reported in one diagnostic with JSON Pointer locations; secret values are replaced with `(sensitive)` in messages.
+
+```terraform
+terraform {
+  required_providers {
+    confstack = {
+      source = "confstack/confstack"
+    }
+  }
+}
+
+provider "confstack" {}
+
+# Validates the merged configuration against a JSON Schema written in YAML.
+# The schema is the blueprint's contract: it documents every key the layers may set,
+# and closed objects (additionalProperties: false) turn typos into plan-time errors.
+#
+# Each layer starts with a yaml-language-server modeline pointing at the same schema,
+# so editors offer completion and inline validation while you edit.
+data "confstack_layered_config" "example" {
+  layers = [
+    "${path.module}/config/base.yaml",
+    "${path.module}/config/${var.environment}.yaml",
+  ]
+
+  schema_file = "${path.module}/schemas/blueprint.yaml"
+
+  # Enforce `format` (here: ipv4) as an assertion, not just an annotation.
+  schema_format_assertion = true
+
+  secrets = {
+    DB_PASSWORD = var.db_password
+  }
+}
+
+variable "environment" {
+  type    = string
+  default = "prod"
+}
+
+variable "db_password" {
+  type      = string
+  sensitive = true
+}
+
+output "config" {
+  value = data.confstack_layered_config.example.config
+}
+```
+
+`schemas/blueprint.yaml`:
+
+```yaml
+# Contract for this blueprint's resolved configuration.
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Example blueprint configuration
+type: object
+additionalProperties: false
+required: [region, network, db]
+properties:
+  region:
+    type: string
+    description: AWS region the blueprint deploys to.
+  replicas:
+    type: integer
+    minimum: 1
+  network:
+    $ref: ./common/network.yaml
+  db:
+    type: object
+    additionalProperties: false
+    required: [host, password]
+    properties:
+      host: { type: string }
+      port: { type: integer }
+      password:
+        # Secrets resolve as strings: constrain them with type: string (and pattern/minLength).
+        type: string
+        minLength: 12
+  tags:
+    $ref: ./common/tags.yaml
+```
+
+`schemas/common/network.yaml` (referenced with `$ref`):
+
+```yaml
+# Shared fragment: referenced by relative path from blueprint.yaml.
+type: object
+additionalProperties: false
+required: [vpc_cidr]
+properties:
+  vpc_cidr:
+    type: string
+    pattern: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$"
+  nat_gateway_ip:
+    type: string
+    format: ipv4
+  private_subnets:
+    type: array
+    items: { type: string }
+```
+
+`config/base.yaml`:
+
+```yaml
+# yaml-language-server: $schema=../schemas/blueprint.yaml
+region: eu-west-1
+replicas: 2
+network:
+  vpc_cidr: 10.0.0.0/16
+  nat_gateway_ip: 10.0.0.1
+db:
+  host: db.internal
+  port: 5432
+  password: {{ secret "DB_PASSWORD" }}
+tags:
+  managed_by: terraform
+```
+
+Schema rules:
+- Draft 2020-12 is used unless the schema declares `$schema` (draft-04, -06, -07, 2019-09 are supported).
+- Unknown keys are rejected only where the schema sets `additionalProperties: false` (or `unevaluatedProperties: false`); the provider adds no strictness of its own.
+- `format` is an annotation in 2019-09/2020-12 unless `schema_format_assertion = true`.
+- `$ref` resolves to local files relative to the referencing schema; remote `http(s)` references are rejected.
+- A value set with `{{ secret "KEY" }}` currently resolves as a string; constrain secret-fed fields with `type: string`.
+- A missing or invalid schema always fails the read ("Invalid JSON Schema"), regardless of `on_missing_layer`.
+- The `# yaml-language-server: $schema=...` modeline in each layer gives editor completion and validation against the same schema (the editor validates each layer on its own).
+
 ## Merge Behavior
 
 Layers are processed in index order — **index 0 is the base (lowest priority), the last entry wins**.
@@ -448,6 +578,8 @@ resource "aws_db_instance" "main" {
 
 - `flat_separator` (String) Separator used when flattening nested keys into flat_config. Default: ".".
 - `on_missing_layer` (String) How to handle a layer file that does not exist. One of: "error" (default), "warn", "skip".
+- `schema_file` (String) Path to a JSON Schema (JSON or YAML: .json, .yaml, .yml) the fully resolved configuration must satisfy. Validation runs after secrets are resolved, against real secret values; secret values are redacted from error messages. Draft 2020-12 is used unless the schema declares $schema. $ref may only point to local files, relative to the referencing schema. A missing or invalid schema always fails the read.
+- `schema_format_assertion` (Boolean) When true, the JSON Schema `format` keyword is enforced as an assertion. When false (default), `format` follows the default of the schema's dialect (annotation-only in 2019-09 and 2020-12).
 - `secrets` (Map of String, Sensitive) Sensitive variables for Go template {{ secret "KEY" }} injection.
 - `variables` (Map of String) Variables for Go template {{ var "KEY" }} injection.
 

@@ -41,9 +41,9 @@ usecase/resolver.go          ← resolution pipeline (orchestrator)
     ↓ calls
 domain/                      ← Pure Go business logic (merge, inherit, flatten, secrets, errors)
     ↓ via interfaces
-port/output/                 ← FileReader, YAMLParser, TemplateEngine, Logger (output ports)
+port/output/                 ← FileReader, YAMLParser, TemplateEngine, Logger, SchemaValidator (output ports)
     ↓ implemented by
-adapter/driven/              ← filesystem, yaml, template, logging (driven adapters)
+adapter/driven/              ← filesystem, yaml, template, logging, jsonschema (driven adapters)
 ```
 
 The domain (`internal/domain/`) has **zero external dependencies**. All I/O is behind port interfaces injected at construction time in `adapter/driving/terraform/provider.go`.
@@ -66,7 +66,8 @@ Then, over the accumulated layers:
 5. **Inherit** — Resolve `_templates`/`_inherit` directives via bubble-up scope lookup
 6. **Strip** — `domain.StripReservedKeys` removes `_templates`/`_inherit` at every depth
 7. **Secrets** — Sentinels → `"(sensitive)"` in `Output`, real values in `SensitiveOutput`; both carry `SecretPaths`
-8. **Flatten** — `domain.Flatten` collapses `Output` to separator-delimited keys
+8. **Validate** — only when `SchemaFile` is set: the `SchemaValidator` port checks the unredacted tree (`SensitiveOutput`) against the JSON Schema; violation messages are passed through `domain.RedactValues` so no secret value escapes. Secrets resolve as strings here (unlike `var`), so schemas should use `type: string` for secret-fed fields
+9. **Flatten** — `domain.Flatten` collapses `Output` to separator-delimited keys
 
 ## Key Domain Types
 
@@ -80,6 +81,8 @@ type ResolveRequest struct {
     TemplatesKey   string            // default: "_templates"
     InheritKey     string            // default: "_inherit"
     FlatSeparator  string            // default: "."
+    SchemaFile            string     // optional JSON Schema path; "" disables validation
+    SchemaFormatAssertion bool       // enforce `format` as an assertion
 }
 
 type ResolveResult struct {
@@ -121,12 +124,14 @@ All errors live in `internal/domain/errors.go`. Key types:
 | `NoGlobMatchError` | Glob pattern matched no files and `on_missing_layer = "error"` |
 | `ParseError` | Invalid YAML, non-map top-level document, or a non-string key in a nested map |
 | `FileReadError` | `os.ReadFile` failed on a layer that exists |
+| `SchemaLoadError` | `schema_file` (or a `$ref` it uses) is missing, unparseable, invalid, remote, or an unsupported dialect — always fatal, ignores `on_missing_layer` |
+| `SchemaValidationError` | Resolved config violates the schema; carries every `SchemaViolation` (JSON Pointer + keyword location), secrets redacted |
 
 ## Spec-Driven Workflow (OpenSpec)
 
-Behavior is specified in `openspec/specs/<capability>/spec.md` before it is built. Seven capabilities
+Behavior is specified in `openspec/specs/<capability>/spec.md` before it is built. Eight capabilities
 are documented: `layer-resolution`, `layer-templating`, `yaml-parsing`, `config-merge`,
-`template-inheritance`, `secret-redaction`, `terraform-data-source`.
+`template-inheritance`, `secret-redaction`, `schema-validation`, `terraform-data-source`.
 
 The loop is `/opsx:propose <idea>` → review the generated `proposal.md` / `design.md` / `tasks.md` →
 `/opsx:apply` → `/opsx:archive`. Archiving merges the change's delta specs back into

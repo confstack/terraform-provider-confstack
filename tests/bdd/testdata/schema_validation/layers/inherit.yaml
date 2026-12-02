@@ -1,0 +1,7 @@
+_templates:
+  queue:
+    retention: 3600
+    dlq: true
+services:
+  orders:
+    _inherit: queue

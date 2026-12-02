@@ -1,0 +1,4 @@
+# Open schema: no additionalProperties, so unknown keys are allowed.
+type: object
+properties:
+  region: { type: string }

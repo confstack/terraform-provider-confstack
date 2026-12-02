@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../schemas/blueprint.yaml
+region: eu-west-1
+replicas: 2
+network:
+  vpc_cidr: 10.0.0.0/16
+  nat_gateway_ip: 10.0.0.1
+db:
+  host: db.internal
+  port: 5432
+  password: {{ secret "DB_PASSWORD" }}
+tags:
+  managed_by: terraform

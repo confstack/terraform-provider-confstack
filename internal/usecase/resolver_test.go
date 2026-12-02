@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/confstack/terraform-provider-confstack/internal/adapter/driven/filesystem"
+	jsonschemaAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/jsonschema"
 	"github.com/confstack/terraform-provider-confstack/internal/adapter/driven/logging"
 	tmplAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/template"
 	yamlAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/yaml"
@@ -22,6 +23,7 @@ func newResolver() *usecase.Resolver {
 		tmplAdapter.NewEngine(),
 		logging.NewNopLogger(),
 		filesystem.NewExpander(),
+		jsonschemaAdapter.NewValidator(),
 	)
 }
 

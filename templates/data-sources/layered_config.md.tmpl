@@ -104,6 +104,33 @@ Glob expansion rules:
 - Directories are never matched, only files.
 - Plain bracket syntax like `config[pro].yaml` is treated as a glob character class. Use `literal:...` for exact filenames like `config[prod].yaml`.
 
+## Schema Validation
+
+Set `schema_file` to a JSON Schema (JSON or YAML) and the fully resolved configuration — after merge, inheritance, and secret resolution, with real secret values — is validated on every read. All violations are reported in one diagnostic with JSON Pointer locations; secret values are replaced with `(sensitive)` in messages.
+
+{{ tffile "examples/data-sources/confstack_layered_config/schema-validation/main.tf" }}
+
+`schemas/blueprint.yaml`:
+
+{{ codefile "yaml" "examples/data-sources/confstack_layered_config/schema-validation/schemas/blueprint.yaml" }}
+
+`schemas/common/network.yaml` (referenced with `$ref`):
+
+{{ codefile "yaml" "examples/data-sources/confstack_layered_config/schema-validation/schemas/common/network.yaml" }}
+
+`config/base.yaml`:
+
+{{ codefile "yaml" "examples/data-sources/confstack_layered_config/schema-validation/config/base.yaml" }}
+
+Schema rules:
+- Draft 2020-12 is used unless the schema declares `$schema` (draft-04, -06, -07, 2019-09 are supported).
+- Unknown keys are rejected only where the schema sets `additionalProperties: false` (or `unevaluatedProperties: false`); the provider adds no strictness of its own.
+- `format` is an annotation in 2019-09/2020-12 unless `schema_format_assertion = true`.
+- `$ref` resolves to local files relative to the referencing schema; remote `http(s)` references are rejected.
+- A value set with `{{ "{{" }} secret "KEY" {{ "}}" }}` currently resolves as a string; constrain secret-fed fields with `type: string`.
+- A missing or invalid schema always fails the read ("Invalid JSON Schema"), regardless of `on_missing_layer`.
+- The `# yaml-language-server: $schema=...` modeline in each layer gives editor completion and validation against the same schema (the editor validates each layer on its own).
+
 ## Merge Behavior
 
 Layers are processed in index order — **index 0 is the base (lowest priority), the last entry wins**.

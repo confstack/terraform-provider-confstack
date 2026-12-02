@@ -100,6 +100,8 @@ resource "aws_eks_node_group" "main" {
 | `variables` | `map(string)` | no | `{}` | Values injected via `{{ var "KEY" }}` in YAML templates. Checks this map first, then OS environment. |
 | `secrets` | `map(string)` | no | `{}` | Sensitive values injected via `{{ secret "KEY" }}`. Marked sensitive in Terraform. Checks this map first, then OS environment. |
 | `flat_separator` | `string` | no | `"."` | Separator used when flattening nested keys into `flat_config`. |
+| `schema_file` | `string` | no | — | Path to a JSON Schema (`.json`, `.yaml`, `.yml`) the resolved config must satisfy. See [Schema Validation](#schema-validation). |
+| `schema_format_assertion` | `bool` | no | `false` | Enforce the `format` keyword (`ipv4`, `email`, `date`, …) as an assertion instead of an annotation. |
 
 ### Outputs
 
@@ -287,6 +289,72 @@ data "confstack_layered_config" "app" {
 
 ---
 
+## Schema Validation
+
+Give a blueprint an explicit contract: point `schema_file` at a [JSON Schema](https://json-schema.org/) and the resolved configuration is validated on every plan. The schema documents which keys the layers may set, and a typo such as `regoin` becomes a plan-time error instead of a silently ignored key.
+
+```hcl
+data "confstack_layered_config" "app" {
+  layers = [
+    "${path.module}/config/base.yaml",
+    "${path.module}/config/${var.environment}.yaml",
+  ]
+  schema_file = "${path.module}/schemas/blueprint.yaml"
+}
+```
+
+```yaml
+# schemas/blueprint.yaml
+type: object
+additionalProperties: false   # reject unknown keys at the root
+required: [region, network]
+properties:
+  region: { type: string }
+  network:
+    type: object
+    additionalProperties: false # repeat on every object you want closed
+    required: [vpc_cidr]
+    properties:
+      vpc_cidr: { type: string }
+```
+
+A violation fails the read with a single diagnostic listing every problem, each with its JSON Pointer location:
+
+```
+Error: Configuration does not match schema
+
+configuration does not match schema "./schemas/blueprint.yaml" (2 violations):
+  - (root): additional properties 'regoin' not allowed [schema: /additionalProperties]
+  - /network: missing property 'vpc_cidr' [schema: /properties/network/required]
+```
+
+**What is validated.** The final configuration — after merging, `_inherit`, and stripping `_templates` / `_inherit` — with real secret values, i.e. exactly what `sensitive_config` exposes. Layers are not validated individually, so a required key may come from any layer.
+
+**Secrets.** Secret values are checked as their real values, but they never appear in error messages: any secret value in a message is replaced with `(sensitive)`. A value set with `{{ secret "KEY" }}` currently resolves as a **string** (unlike `{{ var "KEY" }}`, whose value is typed by YAML), so constrain secret-fed fields with `type: string` plus `pattern` / `minLength` rather than `type: integer`.
+
+**Unknown keys.** Keys the schema does not describe are rejected only when the schema says so, with `additionalProperties: false` (or `unevaluatedProperties: false`) on each object. The provider adds no strictness of its own, so the schema behaves the same in Terraform and in your editor. Close your objects.
+
+**Schema format and dialect.** Schemas may be JSON or YAML. Draft 2020-12 is used unless the schema declares another `$schema` (draft-04, -06, -07, 2019-09).
+
+**`format`.** In 2019-09 and 2020-12, `format` is an annotation by default and is not checked. Set `schema_format_assertion = true` to enforce it. (Draft-07 and earlier schemas assert `format` even without the flag.)
+
+**`$ref`.** References resolve to local files, relative to the schema that contains them (`$ref: ./common/network.yaml`, `$ref: ../shared/tags.json`). Remote `http(s)` references are rejected — a plan never fetches validation rules over the network.
+
+**Errors.** `SchemaLoadError` (diagnostic "Invalid JSON Schema") means the schema itself is unusable: missing file, invalid YAML/JSON, invalid keywords, unsupported `$schema`, or a broken or remote `$ref`. It fails the read regardless of `on_missing_layer`. `SchemaValidationError` (diagnostic "Configuration does not match schema") means the configuration does not conform.
+
+### Editor support
+
+Add a [yaml-language-server](https://github.com/redhat-developer/yaml-language-server) modeline to each layer and editors (VS Code YAML extension, Neovim, JetBrains) validate and autocomplete against the same schema:
+
+```yaml
+# yaml-language-server: $schema=../schemas/blueprint.yaml
+region: eu-west-1
+```
+
+Two caveats: the editor validates each layer on its own, so it flags a `required` key that only another layer provides; and lines containing `{{ … }}` template expressions are not valid YAML to the editor until rendered.
+
+---
+
 ## Development & Versioning
 
 This provider uses [Conventional Commits](https://www.conventionalcommits.org/) for automated semantic versioning and changelog generation.
@@ -313,3 +381,4 @@ Commits to the `main` branch will automatically trigger a new version tag and Gi
 | [`flat-output/`](examples/data-sources/confstack_layered_config/flat-output/) | `flat_config` for ergonomic resource attribute access |
 | [`complete/`](examples/data-sources/confstack_layered_config/complete/) | Full multi-layer stack with env, tenant, `compact()`, secrets |
 | [`glob-layers/`](examples/data-sources/confstack_layered_config/glob-layers/) | Glob patterns (`*.yaml`, `**/*.yaml`) in `layers` |
+| [`schema-validation/`](examples/data-sources/confstack_layered_config/schema-validation/) | JSON Schema contract with closed objects, shared `$ref` fragments, `format` assertion, and editor modelines |
