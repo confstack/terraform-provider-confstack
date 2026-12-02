@@ -1,6 +1,10 @@
 package domain
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
 
 // MergeConflictError is returned when a deep merge encounters incompatible types at the same path.
 type MergeConflictError struct {
@@ -116,3 +120,72 @@ func (e *TemplateRenderError) Error() string {
 }
 
 func (e *TemplateRenderError) Unwrap() error { return e.Cause }
+
+// SchemaLoadError is returned when the JSON Schema in schema_file (or a document it references)
+// cannot be read, parsed, or compiled. It is never governed by on_missing_layer.
+type SchemaLoadError struct {
+	// SchemaFile is the schema path as supplied by the user.
+	SchemaFile string
+	// Ref is the referenced URL that failed to load; empty when the root schema itself failed.
+	Ref   string
+	Cause error
+}
+
+func (e *SchemaLoadError) Error() string {
+	if e.Ref != "" {
+		return fmt.Sprintf("invalid JSON schema %q: cannot load reference %q: %v", e.SchemaFile, e.Ref, e.Cause)
+	}
+	return fmt.Sprintf("invalid JSON schema %q: %v", e.SchemaFile, e.Cause)
+}
+
+func (e *SchemaLoadError) Unwrap() error { return e.Cause }
+
+// SchemaViolation is a single failed assertion found while validating against a JSON Schema.
+type SchemaViolation struct {
+	// InstanceLocation is a JSON Pointer into the resolved configuration ("" is the root).
+	InstanceLocation string
+	// KeywordLocation is a JSON Pointer into the schema to the failing keyword.
+	KeywordLocation string
+	// Message is a human-readable description of the failure.
+	Message string
+}
+
+// SchemaValidationError is returned when the resolved configuration does not satisfy the schema.
+// It carries every violation found, sorted by instance location then keyword location.
+type SchemaValidationError struct {
+	SchemaFile string
+	Violations []SchemaViolation
+}
+
+// NewSchemaValidationError builds a SchemaValidationError with violations in deterministic order.
+func NewSchemaValidationError(schemaFile string, violations []SchemaViolation) *SchemaValidationError {
+	sorted := make([]SchemaViolation, len(violations))
+	copy(sorted, violations)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].InstanceLocation != sorted[j].InstanceLocation {
+			return sorted[i].InstanceLocation < sorted[j].InstanceLocation
+		}
+		return sorted[i].KeywordLocation < sorted[j].KeywordLocation
+	})
+	return &SchemaValidationError{SchemaFile: schemaFile, Violations: sorted}
+}
+
+func (e *SchemaValidationError) Error() string {
+	var sb strings.Builder
+	noun := "violations"
+	if len(e.Violations) == 1 {
+		noun = "violation"
+	}
+	fmt.Fprintf(&sb, "configuration does not match schema %q (%d %s):", e.SchemaFile, len(e.Violations), noun)
+	for _, v := range e.Violations {
+		loc := v.InstanceLocation
+		if loc == "" {
+			loc = "(root)"
+		}
+		fmt.Fprintf(&sb, "\n  - %s: %s", loc, v.Message)
+		if v.KeywordLocation != "" {
+			fmt.Fprintf(&sb, " [schema: %s]", v.KeywordLocation)
+		}
+	}
+	return sb.String()
+}

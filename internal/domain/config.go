@@ -26,6 +26,22 @@ type ResolveRequest struct {
 	InheritKey string
 	// FlatSeparator is used when flattening nested keys into flat_config. Default: ".".
 	FlatSeparator string
+	// SchemaFile is an optional path to a JSON Schema (JSON or YAML) the resolved configuration
+	// must satisfy. Empty disables schema validation.
+	SchemaFile string
+	// SchemaFormatAssertion enforces the `format` keyword as an assertion when true.
+	// When false, `format` follows the default of the schema's dialect.
+	SchemaFormatAssertion bool
+}
+
+// SchemaValidationRequest is the input to a schema validator.
+type SchemaValidationRequest struct {
+	// SchemaFile is the schema path as supplied by the user.
+	SchemaFile string
+	// AssertFormat enforces the `format` keyword as an assertion.
+	AssertFormat bool
+	// Instance is the fully resolved configuration, with real secret values.
+	Instance map[string]any
 }
 
 // ResolveResult contains the resolved configuration output.
@@ -94,6 +110,12 @@ func WithInheritKey(k string) func(*ResolveRequest) {
 }
 func WithFlatSeparator(s string) func(*ResolveRequest) {
 	return func(r *ResolveRequest) { r.FlatSeparator = s }
+}
+func WithSchemaFile(path string) func(*ResolveRequest) {
+	return func(r *ResolveRequest) { r.SchemaFile = path }
+}
+func WithSchemaFormatAssertion(assert bool) func(*ResolveRequest) {
+	return func(r *ResolveRequest) { r.SchemaFormatAssertion = assert }
 }
 
 // ParseLayerEntry splits a layer entry into its path and whether it was explicitly marked literal.

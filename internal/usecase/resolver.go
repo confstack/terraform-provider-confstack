@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -22,6 +23,7 @@ type Resolver struct {
 	tmplEngine portout.TemplateEngine
 	logger     portout.Logger
 	expander   portout.PathExpander
+	validator  portout.SchemaValidator
 }
 
 // NewResolver creates a new Resolver with all required output adapters injected.
@@ -31,6 +33,7 @@ func NewResolver(
 	tmplEngine portout.TemplateEngine,
 	logger portout.Logger,
 	expander portout.PathExpander,
+	validator portout.SchemaValidator,
 ) *Resolver {
 	return &Resolver{
 		reader:     reader,
@@ -38,6 +41,7 @@ func NewResolver(
 		tmplEngine: tmplEngine,
 		logger:     logger,
 		expander:   expander,
+		validator:  validator,
 	}
 }
 
@@ -169,7 +173,14 @@ func (r *Resolver) Resolve(ctx context.Context, req domain.ResolveRequest) (*dom
 		return nil, fmt.Errorf("secret resolution: %w", err)
 	}
 
-	// Step 6: Flatten redacted output to dot-delimited keys.
+	// Step 6: Validate the unredacted tree against the JSON Schema, when one is supplied.
+	if req.SchemaFile != "" {
+		if err := r.validateSchema(ctx, req, full, allSentinels); err != nil {
+			return nil, err
+		}
+	}
+
+	// Step 7: Flatten redacted output to dot-delimited keys.
 	flatOutput := domain.Flatten(redacted, req.FlatSeparator)
 
 	return &domain.ResolveResult{
@@ -179,6 +190,37 @@ func (r *Resolver) Resolve(ctx context.Context, req domain.ResolveRequest) (*dom
 		LoadedLayers:    loadedLayers,
 		SecretPaths:     secretPaths,
 	}, nil
+}
+
+// validateSchema validates the full (unredacted) tree so secrets are checked by their real values,
+// then redacts every secret value from the violation messages before they leave the use case.
+func (r *Resolver) validateSchema(ctx context.Context, req domain.ResolveRequest, full map[string]any, sentinels map[string]string) error {
+	r.logger.Debug(ctx, "validating configuration against schema", map[string]any{
+		"schema_file":      req.SchemaFile,
+		"format_assertion": req.SchemaFormatAssertion,
+	})
+	err := r.validator.Validate(ctx, domain.SchemaValidationRequest{
+		SchemaFile:   req.SchemaFile,
+		AssertFormat: req.SchemaFormatAssertion,
+		Instance:     full,
+	})
+	if err == nil {
+		return nil
+	}
+	var ve *domain.SchemaValidationError
+	if !errors.As(err, &ve) {
+		return err
+	}
+	secrets := make([]string, 0, len(sentinels))
+	for _, v := range sentinels {
+		secrets = append(secrets, v)
+	}
+	redacted := make([]domain.SchemaViolation, len(ve.Violations))
+	for i, v := range ve.Violations {
+		v.Message = domain.RedactValues(v.Message, secrets)
+		redacted[i] = v
+	}
+	return domain.NewSchemaValidationError(ve.SchemaFile, redacted)
 }
 
 func layerExists(ctx context.Context, expander portout.PathExpander, layer resolvedLayer) (bool, error) {

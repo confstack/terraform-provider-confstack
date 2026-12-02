@@ -1,0 +1,6 @@
+type: object
+additionalProperties: false
+required: [region]
+properties:
+  region: { type: string }
+  network: { $ref: ./network.yaml }

@@ -2,10 +2,12 @@ package terraform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
 	"github.com/confstack/terraform-provider-confstack/internal/adapter/driven/filesystem"
+	jsonschemaAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/jsonschema"
 	"github.com/confstack/terraform-provider-confstack/internal/adapter/driven/logging"
 	tmplAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/template"
 	yamlAdapter "github.com/confstack/terraform-provider-confstack/internal/adapter/driven/yaml"
@@ -63,6 +65,14 @@ func (d *LayeredConfigDataSource) Schema(_ context.Context, _ datasource.SchemaR
 				Optional:    true,
 				Description: `Separator used when flattening nested keys into flat_config. Default: ".".`,
 			},
+			"schema_file": schema.StringAttribute{
+				Optional:    true,
+				Description: "Path to a JSON Schema (JSON or YAML: .json, .yaml, .yml) the fully resolved configuration must satisfy. Validation runs after secrets are resolved, against real secret values; secret values are redacted from error messages. Draft 2020-12 is used unless the schema declares $schema. $ref may only point to local files, relative to the referencing schema. A missing or invalid schema always fails the read.",
+			},
+			"schema_format_assertion": schema.BoolAttribute{
+				Optional:    true,
+				Description: "When true, the JSON Schema `format` keyword is enforced as an assertion. When false (default), `format` follows the default of the schema's dialect (annotation-only in 2019-09 and 2020-12).",
+			},
 			"config": schema.DynamicAttribute{
 				Computed:    true,
 				Description: "The fully resolved configuration map (secrets are redacted).",
@@ -93,16 +103,18 @@ func (d *LayeredConfigDataSource) Schema(_ context.Context, _ datasource.SchemaR
 
 // layeredConfigDataSourceModel is the Terraform state model for confstack_layered_config.
 type layeredConfigDataSourceModel struct {
-	Layers          types.List    `tfsdk:"layers"`
-	OnMissingLayer    types.String  `tfsdk:"on_missing_layer"`
-	Variables       types.Map     `tfsdk:"variables"`
-	Secrets         types.Map     `tfsdk:"secrets"`
-	FlatSeparator   types.String  `tfsdk:"flat_separator"`
-	Config          types.Dynamic `tfsdk:"config"`
-	SensitiveConfig types.Dynamic `tfsdk:"sensitive_config"`
-	FlatConfig      types.Map     `tfsdk:"flat_config"`
-	LoadedLayers    types.List    `tfsdk:"loaded_layers"`
-	SecretPaths     types.List    `tfsdk:"secret_paths"`
+	Layers                types.List    `tfsdk:"layers"`
+	OnMissingLayer        types.String  `tfsdk:"on_missing_layer"`
+	Variables             types.Map     `tfsdk:"variables"`
+	Secrets               types.Map     `tfsdk:"secrets"`
+	FlatSeparator         types.String  `tfsdk:"flat_separator"`
+	SchemaFile            types.String  `tfsdk:"schema_file"`
+	SchemaFormatAssertion types.Bool    `tfsdk:"schema_format_assertion"`
+	Config                types.Dynamic `tfsdk:"config"`
+	SensitiveConfig       types.Dynamic `tfsdk:"sensitive_config"`
+	FlatConfig            types.Map     `tfsdk:"flat_config"`
+	LoadedLayers          types.List    `tfsdk:"loaded_layers"`
+	SecretPaths           types.List    `tfsdk:"secret_paths"`
 }
 
 // Configure builds the resolver with real adapters.
@@ -113,6 +125,7 @@ func (d *LayeredConfigDataSource) Configure(_ context.Context, _ datasource.Conf
 		tmplAdapter.NewEngine(),
 		logging.NewTfLogger(),
 		filesystem.NewExpander(),
+		jsonschemaAdapter.NewValidator(),
 	)
 }
 
@@ -122,6 +135,20 @@ func optionalString(a types.String) string {
 		return ""
 	}
 	return a.ValueString()
+}
+
+// resolveErrorSummary picks the diagnostic summary for a resolution error, distinguishing a broken
+// schema from a configuration that does not satisfy it.
+func resolveErrorSummary(err error) string {
+	var loadErr *domain.SchemaLoadError
+	if errors.As(err, &loadErr) {
+		return "Invalid JSON Schema"
+	}
+	var validationErr *domain.SchemaValidationError
+	if errors.As(err, &validationErr) {
+		return "Configuration does not match schema"
+	}
+	return "Config resolution failed"
 }
 
 // Read resolves the configuration and populates the state attributes.
@@ -167,6 +194,12 @@ func (d *LayeredConfigDataSource) Read(ctx context.Context, req datasource.ReadR
 	if fs := optionalString(state.FlatSeparator); fs != "" {
 		opts = append(opts, domain.WithFlatSeparator(fs))
 	}
+	if sf := optionalString(state.SchemaFile); sf != "" {
+		opts = append(opts, domain.WithSchemaFile(sf))
+	}
+	if !state.SchemaFormatAssertion.IsNull() && !state.SchemaFormatAssertion.IsUnknown() {
+		opts = append(opts, domain.WithSchemaFormatAssertion(state.SchemaFormatAssertion.ValueBool()))
+	}
 
 	resolveReq, err := domain.NewResolveRequest(layers, opts...)
 	if err != nil {
@@ -176,7 +209,7 @@ func (d *LayeredConfigDataSource) Read(ctx context.Context, req datasource.ReadR
 
 	result, err := d.resolver.Resolve(ctx, resolveReq)
 	if err != nil {
-		resp.Diagnostics.AddError("Config resolution failed", err.Error())
+		resp.Diagnostics.AddError(resolveErrorSummary(err), err.Error())
 		return
 	}
 

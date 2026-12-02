@@ -10,11 +10,12 @@ context: |
     port/input/                 -> ConfigResolver interface
     usecase/resolver.go         -> resolution pipeline orchestrator
     domain/                     -> pure Go business logic, zero external dependencies
-    port/output/                -> FileReader, YAMLParser, TemplateEngine, Logger
-    adapter/driven/             -> filesystem, yaml, template, logging
+    port/output/                -> FileReader, YAMLParser, TemplateEngine, Logger, SchemaValidator
+    adapter/driven/             -> filesystem, yaml, template, logging, jsonschema
 
   Resolution pipeline (order matters): Expand globs -> Load -> Template -> Parse -> Merge ->
-  Inherit -> Strip reserved keys -> Resolve secrets -> Flatten. Load/Template/Parse run per layer
+  Inherit -> Strip reserved keys -> Resolve secrets -> Validate against JSON Schema (only
+  when schema_file is set) -> Flatten. Load/Template/Parse run per layer
   in one loop; the rest operate on the merged tree.
   Secrets are replaced by SHA256 sentinels during templating and redacted as "(sensitive)"
   in the non-sensitive output. Layer entries accept glob patterns; a "literal:" prefix forces

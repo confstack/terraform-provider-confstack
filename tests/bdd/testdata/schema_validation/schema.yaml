@@ -1,0 +1,24 @@
+# Closed schema: every object rejects keys it does not declare.
+$schema: https://json-schema.org/draft/2020-12/schema
+type: object
+additionalProperties: false
+required: [region, db]
+properties:
+  region: { type: string }
+  replicas: { type: integer }
+  services:
+    type: object
+    additionalProperties:
+      type: object
+      additionalProperties: false
+      properties:
+        retention: { type: integer }
+        dlq: { type: boolean }
+  db:
+    type: object
+    additionalProperties: false
+    required: [host]
+    properties:
+      host: { type: string }
+      port: { type: integer }
+      password: { type: string, minLength: 12, pattern: "^[A-Za-z0-9]+$" }

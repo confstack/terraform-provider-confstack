@@ -46,6 +46,107 @@ func TestLayeredConfigDataSourceSchema(t *testing.T) {
 			t.Fatalf("expected attribute %q in schema", attrName)
 		}
 	}
+
+	schemaFile, ok := resp.Schema.Attributes["schema_file"].(datasourceschema.StringAttribute)
+	if !ok || !schemaFile.Optional || schemaFile.Computed {
+		t.Fatalf("expected optional string attribute schema_file, got %#v", resp.Schema.Attributes["schema_file"])
+	}
+	formatAssertion, ok := resp.Schema.Attributes["schema_format_assertion"].(datasourceschema.BoolAttribute)
+	if !ok || !formatAssertion.Optional || formatAssertion.Computed {
+		t.Fatalf("expected optional bool attribute schema_format_assertion, got %#v", resp.Schema.Attributes["schema_format_assertion"])
+	}
+}
+
+func TestResolveErrorSummary(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{&domain.SchemaLoadError{SchemaFile: "s.yaml", Cause: os.ErrNotExist}, "Invalid JSON Schema"},
+		{domain.NewSchemaValidationError("s.yaml", nil), "Configuration does not match schema"},
+		{&domain.LayerNotFoundError{LayerPath: "x.yaml"}, "Config resolution failed"},
+	}
+	for _, tt := range tests {
+		if got := resolveErrorSummary(tt.err); got != tt.want {
+			t.Errorf("resolveErrorSummary(%T) = %q, want %q", tt.err, got, tt.want)
+		}
+	}
+}
+
+// readWithSchema runs Read on a single layer with the given schema attributes and returns the response.
+func readWithSchema(t *testing.T, layer, schemaDoc string, formatAssertion types.Bool) datasource.ReadResponse {
+	t.Helper()
+	ctx := context.Background()
+	ds := &LayeredConfigDataSource{}
+	ds.Configure(ctx, datasource.ConfigureRequest{}, &datasource.ConfigureResponse{})
+
+	dir := t.TempDir()
+	layerPath := filepath.Join(dir, "base.yaml")
+	schemaPath := filepath.Join(dir, "schema.yaml")
+	if err := os.WriteFile(layerPath, []byte(layer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schemaPath, []byte(schemaDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	schemaResp := schemaResponse(t, ds)
+	req := datasource.ReadRequest{
+		Config: buildConfig(t, schemaResp.Schema, layeredConfigDataSourceModel{
+			Layers:                stringListValue(t, []string{layerPath}),
+			OnMissingLayer:        types.StringNull(),
+			Variables:             types.MapNull(types.StringType),
+			Secrets:               types.MapNull(types.StringType),
+			FlatSeparator:         types.StringNull(),
+			SchemaFile:            types.StringValue(schemaPath),
+			SchemaFormatAssertion: formatAssertion,
+			Config:                types.DynamicNull(),
+			SensitiveConfig:       types.DynamicNull(),
+			FlatConfig:            types.MapNull(types.StringType),
+			LoadedLayers:          types.ListNull(types.StringType),
+			SecretPaths:           types.ListNull(types.StringType),
+		}),
+	}
+	resp := datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	ds.Read(ctx, req, &resp)
+	return resp
+}
+
+func TestLayeredConfigDataSourceRead_SchemaConforms(t *testing.T) {
+	resp := readWithSchema(t, "region: eu-west-1\n", "type: object\nrequired: [region]\n", types.BoolNull())
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+}
+
+func TestLayeredConfigDataSourceRead_SchemaViolation(t *testing.T) {
+	resp := readWithSchema(t, "regoin: eu-west-1\n", "type: object\nadditionalProperties: false\nproperties:\n  region: {type: string}\n", types.BoolNull())
+	if resp.Diagnostics.ErrorsCount() != 1 {
+		t.Fatalf("expected exactly one error diagnostic, got %v", resp.Diagnostics)
+	}
+	if got := resp.Diagnostics.Errors()[0].Summary(); got != "Configuration does not match schema" {
+		t.Errorf("unexpected summary %q", got)
+	}
+}
+
+func TestLayeredConfigDataSourceRead_SchemaFormatAssertion(t *testing.T) {
+	schemaDoc := "type: object\nproperties:\n  vpc_cidr: {type: string, format: ipv4}\n"
+	if resp := readWithSchema(t, "vpc_cidr: not-an-ip\n", schemaDoc, types.BoolNull()); resp.Diagnostics.HasError() {
+		t.Fatalf("expected format to be annotation-only by default, got %v", resp.Diagnostics)
+	}
+	if resp := readWithSchema(t, "vpc_cidr: not-an-ip\n", schemaDoc, types.BoolValue(true)); !resp.Diagnostics.HasError() {
+		t.Fatal("expected format violation with schema_format_assertion = true")
+	}
+}
+
+func TestLayeredConfigDataSourceRead_InvalidSchema(t *testing.T) {
+	resp := readWithSchema(t, "a: 1\n", "type: 42\n", types.BoolNull())
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected diagnostics for invalid schema")
+	}
+	if got := resp.Diagnostics.Errors()[0].Summary(); got != "Invalid JSON Schema" {
+		t.Errorf("unexpected summary %q", got)
+	}
 }
 
 func TestLayeredConfigDataSourceConfigure(t *testing.T) {
@@ -207,11 +308,14 @@ func buildConfig(t *testing.T, schema datasourceschema.Schema, model layeredConf
 		"variables":        model.Variables,
 		"secrets":          model.Secrets,
 		"flat_separator":   model.FlatSeparator,
-		"config":           model.Config,
-		"sensitive_config": model.SensitiveConfig,
-		"flat_config":      model.FlatConfig,
-		"loaded_layers":    model.LoadedLayers,
-		"secret_paths":     model.SecretPaths,
+		// Zero-value framework types are null, so tests that predate these attributes need no change.
+		"schema_file":             model.SchemaFile,
+		"schema_format_assertion": model.SchemaFormatAssertion,
+		"config":                  model.Config,
+		"sensitive_config":        model.SensitiveConfig,
+		"flat_config":             model.FlatConfig,
+		"loaded_layers":           model.LoadedLayers,
+		"secret_paths":            model.SecretPaths,
 	}
 	obj, diags := types.ObjectValue(objectType.AttrTypes, values)
 	if diags.HasError() {

@@ -1,0 +1,4 @@
+type: object
+additionalProperties: false
+properties:
+  vpc_cidr: { type: string, format: ipv4 }

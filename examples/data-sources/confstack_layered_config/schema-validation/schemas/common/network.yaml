@@ -1,0 +1,14 @@
+# Shared fragment: referenced by relative path from blueprint.yaml.
+type: object
+additionalProperties: false
+required: [vpc_cidr]
+properties:
+  vpc_cidr:
+    type: string
+    pattern: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$"
+  nat_gateway_ip:
+    type: string
+    format: ipv4
+  private_subnets:
+    type: array
+    items: { type: string }
