@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/confstack/terraform-provider-confstack/compare/v1.1.1...v1.2.0) (2026-12-03)
+
+
+### Features
+
+* validate resolved config against a JSON Schema ([#47](https://github.com/confstack/terraform-provider-confstack/issues/47)) ([2a938b9](https://github.com/confstack/terraform-provider-confstack/commit/2a938b99d5807c9a62e7765ff2dddecaeb9e6ecc))
+
+
+### Bug Fixes
+
+* keep YAML scalars intact when mapping to Terraform ([#50](https://github.com/confstack/terraform-provider-confstack/issues/50)) ([6f2c4aa](https://github.com/confstack/terraform-provider-confstack/commit/6f2c4aa2674be4264ca584e33b3c4c0dbb515877))
+
 ## [1.1.1](https://github.com/confstack/terraform-provider-confstack/compare/v1.1.0...v1.1.1) (2026-05-06)
 
 
