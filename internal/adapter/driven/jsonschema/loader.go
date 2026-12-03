@@ -12,7 +12,7 @@ import (
 	"time"
 
 	sjs "github.com/santhosh-tekuri/jsonschema/v6"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // fileLoader loads schema documents from local files only. Both the root schema and every
@@ -42,7 +42,7 @@ func (fileLoader) Load(rawURL string) (any, error) {
 
 // toJSONValue converts a decoded YAML (or any Go) value into the JSON data model the validator
 // expects (json.Number, string, bool, nil, []any, map[string]any) by round-tripping through
-// encoding/json. This normalizes Go ints and similar types; time.Time values (which yaml.v3
+// encoding/json. This normalizes Go ints and similar types; time.Time values (which yaml
 // produces for unquoted timestamps) are first rendered as strings by timesToStrings.
 func toJSONValue(v any) (any, error) {
 	data, err := json.Marshal(timesToStrings(v))
