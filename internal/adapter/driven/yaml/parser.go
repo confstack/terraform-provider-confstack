@@ -7,10 +7,10 @@ import (
 	"io"
 
 	"github.com/confstack/terraform-provider-confstack/internal/domain"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
-// Parser implements port/output.YAMLParser using gopkg.in/yaml.v3.
+// Parser implements port/output.YAMLParser using go.yaml.in/yaml/v4.
 type Parser struct{}
 
 // NewParser returns a new YAML multi-document Parser.
@@ -56,7 +56,7 @@ func (p *Parser) ParseMultiDoc(ctx context.Context, data []byte, filePath string
 	return docs, nil
 }
 
-// toStringKeyedMap converts a parsed YAML value (always map[string]any with yaml.v3) to map[string]any recursively.
+// toStringKeyedMap converts a parsed YAML value (map[string]any with go.yaml.in/yaml/v4) to map[string]any recursively.
 func toStringKeyedMap(v any, filePath string) (map[string]any, error) {
 	val, ok := v.(map[string]any)
 	if !ok {
