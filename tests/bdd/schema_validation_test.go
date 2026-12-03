@@ -150,6 +150,44 @@ var _ = Describe("Schema Validation", func() {
 		})
 	})
 
+	Context("When a layer has a date and the schema checks format date", func() {
+		datesSchema := func() string { return filepath.Join(tmpDir, "dates-schema.yaml") }
+
+		It("rejects an unquoted date when format is asserted, because it arrives as an RFC 3339 date-time", func() {
+			_, err = resolveConfig(resolver,
+				[]string{layer("date-unquoted.yaml")},
+				domain.WithSchemaFile(datesSchema()),
+				domain.WithSchemaFormatAssertion(true))
+			Expect(violationsOf(err)).To(ContainElement(HaveField("InstanceLocation", "/release_date")))
+		})
+
+		It("accepts a quoted date when format is asserted", func() {
+			result, err = resolveConfig(resolver,
+				[]string{layer("date-quoted.yaml")},
+				domain.WithSchemaFile(datesSchema()),
+				domain.WithSchemaFormatAssertion(true))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveKeyWithValue("release_date", "2026-12-02"))
+		})
+
+		It("rejects an unquoted date under a draft-07 schema even without the flag", func() {
+			_, err = resolveConfig(resolver,
+				[]string{layer("date-unquoted.yaml")},
+				domain.WithSchemaFile(filepath.Join(tmpDir, "dates-draft07-schema.yaml")))
+			Expect(violationsOf(err)).To(ContainElement(HaveField("InstanceLocation", "/release_date")))
+		})
+	})
+
+	Context("When the schema compares an unquoted date with const", func() {
+		It("matches the same unquoted date in a layer", func() {
+			result, err = resolveConfig(resolver,
+				[]string{layer("date-unquoted.yaml")},
+				domain.WithSchemaFile(filepath.Join(tmpDir, "dates-const-schema.yaml")))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveKeyWithValue("release_date", "2026-12-02T00:00:00Z"))
+		})
+	})
+
 	Context("When the schema file is missing", func() {
 		It("fails with a SchemaLoadError even when missing layers are skipped", func() {
 			_, err = resolveConfig(resolver,

@@ -110,7 +110,7 @@ func typeName(v any) string {
 		return "string"
 	case bool:
 		return "bool"
-	case int, int64, float64:
+	case int, int64, uint64, float64:
 		return "number"
 	case nil:
 		return "null"

@@ -204,6 +204,20 @@ func TestDeepMerge_NumberVsMap(t *testing.T) {
 	}
 }
 
+func TestDeepMerge_Uint64IsNumber(t *testing.T) {
+	// The YAML library decodes integers above int64 range as uint64; conflicts must still say "number".
+	base := map[string]any{"n": uint64(18446744073709551615)}
+	overlay := map[string]any{"n": map[string]any{"x": 1}}
+	_, err := domain.DeepMerge(base, overlay, "", "b", "o")
+	var mce *domain.MergeConflictError
+	if !errors.As(err, &mce) {
+		t.Fatalf("expected MergeConflictError, got %T: %v", err, err)
+	}
+	if mce.BaseType != "number" {
+		t.Errorf("BaseType = %q, want %q", mce.BaseType, "number")
+	}
+}
+
 func TestDeepMerge_AllTypeNames(t *testing.T) {
 	// Exercise typeName with list type mismatch
 	base := map[string]any{"a": []any{1, 2}}

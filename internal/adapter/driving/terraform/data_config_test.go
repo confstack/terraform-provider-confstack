@@ -2,6 +2,7 @@ package terraform
 
 import (
 	"context"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -328,5 +329,163 @@ func buildConfig(t *testing.T, schema datasourceschema.Schema, model layeredConf
 	return tfsdk.Config{
 		Raw:    raw,
 		Schema: schema,
+	}
+}
+
+// readLayer runs Configure + Read through the real resolver on a single layer file.
+func readLayer(t *testing.T, layer string) (resp datasource.ReadResponse) {
+	t.Helper()
+	ctx := context.Background()
+	ds := &LayeredConfigDataSource{}
+	ds.Configure(ctx, datasource.ConfigureRequest{}, &datasource.ConfigureResponse{})
+
+	layerPath := filepath.Join(t.TempDir(), "base.yaml")
+	if err := os.WriteFile(layerPath, []byte(layer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	schemaResp := schemaResponse(t, ds)
+	req := datasource.ReadRequest{
+		Config: buildConfig(t, schemaResp.Schema, layeredConfigDataSourceModel{
+			Layers:          stringListValue(t, []string{layerPath}),
+			OnMissingLayer:  types.StringNull(),
+			Variables:       types.MapNull(types.StringType),
+			Secrets:         types.MapNull(types.StringType),
+			FlatSeparator:   types.StringNull(),
+			Config:          types.DynamicNull(),
+			SensitiveConfig: types.DynamicNull(),
+			FlatConfig:      types.MapNull(types.StringType),
+			LoadedLayers:    types.ListNull(types.StringType),
+			SecretPaths:     types.ListNull(types.StringType),
+		}),
+	}
+	resp = datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Read panicked: %v", r)
+		}
+	}()
+	ds.Read(ctx, req, &resp)
+	return resp
+}
+
+// objectAttrs unwraps a Dynamic holding an object into its attributes.
+func objectAttrs(t *testing.T, d types.Dynamic) map[string]attr.Value {
+	t.Helper()
+	obj, ok := d.UnderlyingValue().(types.Object)
+	if !ok {
+		t.Fatalf("expected object, got %T", d.UnderlyingValue())
+	}
+	return obj.Attributes()
+}
+
+// numberOf lowers a value to tftypes and returns it as the *big.Float Terraform sees.
+func numberOf(t *testing.T, v attr.Value) *big.Float {
+	t.Helper()
+	if d, ok := v.(types.Dynamic); ok {
+		v = d.UnderlyingValue()
+	}
+	tv, err := v.ToTerraformValue(context.Background())
+	if err != nil {
+		t.Fatalf("lowering %v: %v", v, err)
+	}
+	var f big.Float
+	if err := tv.As(&f); err != nil {
+		t.Fatalf("value %v is not a number: %v", v, err)
+	}
+	return &f
+}
+
+// exactDecimal is the number an HCL literal with this text has (Terraform parses at 512 bits).
+func exactDecimal(t *testing.T, s string) *big.Float {
+	t.Helper()
+	f, _, err := big.ParseFloat(s, 10, 512, big.ToNearestEven)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func stringOf(t *testing.T, v attr.Value) string {
+	t.Helper()
+	if d, ok := v.(types.Dynamic); ok {
+		v = d.UnderlyingValue()
+	}
+	s, ok := v.(types.String)
+	if !ok {
+		t.Fatalf("expected string, got %T (%v)", v, v)
+	}
+	return s.ValueString()
+}
+
+func TestLayeredConfigDataSourceRead_ScalarFidelity(t *testing.T) {
+	const layer = `release_date: 2026-12-02
+releases:
+  2026-12-02: v1.4.0
+big_id: 123456789012345678
+version: 1.10
+limit: .inf
+`
+	resp := readLayer(t, layer)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	var state layeredConfigDataSourceModel
+	if diags := resp.State.Get(context.Background(), &state); diags.HasError() {
+		t.Fatalf("state: %v", diags)
+	}
+
+	for name, tree := range map[string]types.Dynamic{"config": state.Config, "sensitive_config": state.SensitiveConfig} {
+		t.Run(name, func(t *testing.T) {
+			attrs := objectAttrs(t, tree)
+			if got := stringOf(t, attrs["release_date"]); got != "2026-12-02T00:00:00Z" {
+				t.Errorf("release_date = %q", got)
+			}
+			releases := attrs["releases"]
+			if d, ok := releases.(types.Dynamic); ok {
+				releases = d.UnderlyingValue()
+			}
+			robj, ok := releases.(types.Object)
+			if !ok {
+				t.Fatalf("releases: expected object, got %T", releases)
+			}
+			if got := stringOf(t, robj.Attributes()["2026-12-02T00:00:00Z"]); got != "v1.4.0" {
+				t.Errorf("releases key: got attrs %v", robj.Attributes())
+			}
+			if got, want := numberOf(t, attrs["big_id"]), exactDecimal(t, "123456789012345678"); got.Cmp(want) != 0 {
+				t.Errorf("big_id = %s, want %s", got.Text('g', -1), want.Text('g', -1))
+			}
+			if got, want := numberOf(t, attrs["version"]), exactDecimal(t, "1.1"); got.Cmp(want) != 0 {
+				t.Errorf("version = %s, want exactly 1.1", got.Text('g', 30))
+			}
+			if got := numberOf(t, attrs["limit"]); !got.IsInf() || got.Sign() <= 0 {
+				t.Errorf("limit = %s, want +Inf", got.Text('g', -1))
+			}
+		})
+	}
+
+	t.Run("flat_config", func(t *testing.T) {
+		flat := map[string]string{}
+		if diags := state.FlatConfig.ElementsAs(context.Background(), &flat, false); diags.HasError() {
+			t.Fatalf("flat: %v", diags)
+		}
+		want := map[string]string{
+			"release_date":                  "2026-12-02T00:00:00Z",
+			"releases.2026-12-02T00:00:00Z": "v1.4.0",
+			"big_id":                        "123456789012345678",
+			"version":                       "1.1",
+		}
+		for k, v := range want {
+			if flat[k] != v {
+				t.Errorf("flat_config[%q] = %q, want %q", k, flat[k], v)
+			}
+		}
+	})
+}
+
+func TestLayeredConfigDataSourceRead_ScalarFidelityNaN(t *testing.T) {
+	resp := readLayer(t, "value: .nan\n")
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected an error diagnostic for .nan")
 	}
 }

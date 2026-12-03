@@ -3,6 +3,9 @@ package terraform
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/big"
+	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -74,20 +77,41 @@ func mapToTerraformValue(v any) (attr.Value, attr.Type, error) {
 		return bv, types.BoolType, nil
 
 	case int:
-		fv := types.Float64Value(float64(val))
-		return fv, types.Float64Type, nil
+		return numberValue(new(big.Float).SetInt64(int64(val)))
 
 	case int64:
-		fv := types.Float64Value(float64(val))
-		return fv, types.Float64Type, nil
+		return numberValue(new(big.Float).SetInt64(val))
+
+	case uint64:
+		return numberValue(new(big.Float).SetUint64(val))
 
 	case float64:
-		fv := types.Float64Value(val)
-		return fv, types.Float64Type, nil
+		return floatValue(val)
 
 	default:
 		// Fallback: convert to string representation
 		sv := types.StringValue(fmt.Sprintf("%v", val))
 		return sv, types.StringType, nil
 	}
+}
+
+func numberValue(f *big.Float) (attr.Value, attr.Type, error) {
+	return types.NumberValue(f), types.NumberType, nil
+}
+
+// floatValue converts a float64 to the Terraform number an HCL literal with the same text would have:
+// the shortest decimal that round-trips the float64, parsed at Terraform's 512-bit precision, so 1.1
+// arrives as 1.1 rather than its binary approximation. Infinities are kept; NaN cannot be represented.
+func floatValue(v float64) (attr.Value, attr.Type, error) {
+	switch {
+	case math.IsNaN(v):
+		return nil, nil, fmt.Errorf("NaN is not supported")
+	case math.IsInf(v, 0):
+		return numberValue(big.NewFloat(v))
+	}
+	f, _, err := big.ParseFloat(strconv.FormatFloat(v, 'g', -1, 64), 10, 512, big.ToNearestEven)
+	if err != nil {
+		return nil, nil, fmt.Errorf("converting %v to a number: %w", v, err)
+	}
+	return numberValue(f)
 }

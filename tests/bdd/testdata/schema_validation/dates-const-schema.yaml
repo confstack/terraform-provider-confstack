@@ -1,0 +1,3 @@
+type: object
+properties:
+  release_date: { const: 2026-12-02 }
