@@ -85,7 +85,7 @@ YAML files are processed as [Go templates](https://pkg.go.dev/text/template) bef
 
 ### `var "KEY"` — inject a variable
 
-Looks up `KEY` in `variables`, then falls back to the OS environment. Errors if the key is missing in both. Outputs a JSON-encoded string (safe for YAML contexts).
+Looks up `KEY` in `variables`, then falls back to the OS environment. Errors if the key is missing in both. Inserts the raw value as text; YAML then types it like any other scalar, so `PORT=8080` becomes the number 8080. Quote the expression (`"{{ var "KEY" }}"`) to keep the value a string.
 
 ```yaml
 network:
@@ -102,6 +102,16 @@ database:
 ```
 
 -> Sprig's `env "KEY"` function also reads OS environment variables, but returns an empty string if missing (no error) and does not consult the `variables` map. Prefer `var "KEY"` for consistent error handling.
+
+## How values are typed
+
+confstack reads YAML exactly as [go-yaml v4](https://github.com/yaml/go-yaml) does and adds no typing rules of its own. Unquoted scalars are typed by the library, which can surprise: `0012` is the number 10, `1_000` is 1000, `yes` and `on` stay strings, an unknown tag such as `!Ref X` is dropped (leaving `"X"`), and integers wider than 64 bits become approximate. **Quote a value to keep it as text.**
+
+On top of the library, confstack only converts what Terraform cannot hold as is:
+
+- **Timestamps** (an unquoted `2026-12-02`, as a value or a key) become RFC 3339 strings: `"2026-12-02T00:00:00Z"`. Fractional seconds and offsets are kept.
+- **Numbers** arrive exactly: 64-bit integers without rounding, decimals as written (`1.10` is `1.1`), and `.inf` as infinity.
+- **`.nan`** fails the read with a parse error, because Terraform numbers cannot represent NaN.
 
 ## Inheritance (`_templates` / `_inherit`)
 

@@ -2,6 +2,7 @@ package terraform
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 
@@ -99,5 +100,53 @@ func TestMapToTerraformValue_ObjectTypeRoundTrip(t *testing.T) {
 	_, err = val.ToTerraformValue(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected terraform conversion error: %v", err)
+	}
+}
+
+func TestMapToTerraformValue_ExactNumbers(t *testing.T) {
+	tests := []struct {
+		name  string
+		input any
+		want  string // decimal text as an HCL literal, or "+Inf" / "-Inf"
+	}{
+		{"int beyond 2^53", int(123456789012345678), "123456789012345678"},
+		{"int64", int64(-9223372036854775808), "-9223372036854775808"},
+		{"uint64 max", uint64(18446744073709551615), "18446744073709551615"},
+		{"float shortest decimal", float64(1.1), "1.1"},
+		{"positive infinity", math.Inf(1), "+Inf"},
+		{"negative infinity", math.Inf(-1), "-Inf"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			val, typ, err := mapToTerraformValue(tt.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if typ != types.NumberType {
+				t.Errorf("type = %v, want NumberType", typ)
+			}
+			got := numberOf(t, val)
+			switch tt.want {
+			case "+Inf", "-Inf":
+				if !got.IsInf() || (got.Sign() > 0) != (tt.want == "+Inf") {
+					t.Errorf("got %s, want %s", got.Text('g', -1), tt.want)
+				}
+			default:
+				if want := exactDecimal(t, tt.want); got.Cmp(want) != 0 {
+					t.Errorf("got %s, want exactly %s", got.Text('g', 40), tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestMapToTerraformValue_NaNIsAnError(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("mapper panicked on NaN: %v", r)
+		}
+	}()
+	if _, _, err := mapToTerraformValue(math.NaN()); err == nil {
+		t.Fatal("expected an error for NaN")
 	}
 }

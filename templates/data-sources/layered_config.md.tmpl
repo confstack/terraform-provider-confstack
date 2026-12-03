@@ -126,6 +126,7 @@ Schema rules:
 - Draft 2020-12 is used unless the schema declares `$schema` (draft-04, -06, -07, 2019-09 are supported).
 - Unknown keys are rejected only where the schema sets `additionalProperties: false` (or `unevaluatedProperties: false`); the provider adds no strictness of its own.
 - `format` is an annotation in 2019-09/2020-12 unless `schema_format_assertion = true`.
+- An unquoted date such as `2026-12-02` is validated as the date-time `"2026-12-02T00:00:00Z"`, so it fails `format: date` wherever `format` is asserted (including draft-07 and earlier); quote dates you validate with `format: date`.
 - `$ref` resolves to local files relative to the referencing schema; remote `http(s)` references are rejected.
 - A value set with `{{ "{{" }} secret "KEY" {{ "}}" }}` currently resolves as a string; constrain secret-fed fields with `type: string`.
 - A missing or invalid schema always fails the read ("Invalid JSON Schema"), regardless of `on_missing_layer`.

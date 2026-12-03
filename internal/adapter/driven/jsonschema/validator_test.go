@@ -288,7 +288,7 @@ func TestValidate_Draft07FormatDefaultPinned(t *testing.T) {
 
 func TestValidate_YAMLScalarTypes(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"schema.yaml": "type: object\nproperties:\n  replicas: {type: integer}\n  ratio: {type: number}\n  release_date: {type: string}\n"})
-	// Values as yaml.v3 would produce them, including a time.Time-like value via a real decode.
+	// Values as the YAML library produces them, including a time.Time via a real decode.
 	var layer map[string]any
 	if err := yamlUnmarshal([]byte("replicas: 3\nratio: 0.5\nrelease_date: 2026-12-02\n"), &layer); err != nil {
 		t.Fatal(err)
@@ -298,19 +298,65 @@ func TestValidate_YAMLScalarTypes(t *testing.T) {
 	}
 }
 
-func TestValidate_UnquotedTimestampsKeepTheirText(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"schema.yaml": `
-type: object
-properties:
-  release_date: { type: string, format: date }
-  released_at: { type: string, format: date-time }
-`})
-	var layer map[string]any
-	if err := yamlUnmarshal([]byte("release_date: 2026-12-02\nreleased_at: 2026-12-02T10:30:00-05:00\n"), &layer); err != nil {
+func TestTimesToStrings_RFC3339(t *testing.T) {
+	var doc map[string]any
+	if err := yamlUnmarshal([]byte("d: 2026-12-02\nts: 2026-12-02T10:00:00.50+02:00\nlist: [2026-12-25]\n"), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := validate(t, filepath.Join(dir, "schema.yaml"), true, layer); err != nil {
-		t.Fatalf("expected unquoted date and date-time to satisfy their formats, got %v", err)
+	got := timesToStrings(doc).(map[string]any)
+	if got["d"] != "2026-12-02T00:00:00Z" || got["ts"] != "2026-12-02T10:00:00.5+02:00" {
+		t.Errorf("got %#v", got)
+	}
+	if l := got["list"].([]any); l[0] != "2026-12-25T00:00:00Z" {
+		t.Errorf("list = %#v", l)
+	}
+}
+
+// decodeLayer decodes a layer the way the library does; timestamps reach the validator as time.Time.
+func decodeLayer(t *testing.T, src string) map[string]any {
+	t.Helper()
+	var layer map[string]any
+	if err := yamlUnmarshal([]byte(src), &layer); err != nil {
+		t.Fatal(err)
+	}
+	return layer
+}
+
+func TestValidate_FormatDateOnUnquotedDates(t *testing.T) {
+	const props = "type: object\nproperties:\n  release_date: { type: string, format: date }\n  released_at: { type: string, format: date-time }\n"
+	dir := writeFiles(t, map[string]string{
+		"schema.yaml":  props,
+		"draft07.yaml": "$schema: http://json-schema.org/draft-07/schema#\n" + props,
+	})
+
+	t.Run("unquoted date fails format date when asserted", func(t *testing.T) {
+		err := validate(t, filepath.Join(dir, "schema.yaml"), true, decodeLayer(t, "release_date: 2026-12-02\n"))
+		if ve := asValidationError(t, err); !hasViolation(ve, "/release_date", "") {
+			t.Errorf("expected a violation at /release_date, got %+v", ve.Violations)
+		}
+	})
+	t.Run("quoted date passes format date when asserted", func(t *testing.T) {
+		if err := validate(t, filepath.Join(dir, "schema.yaml"), true, decodeLayer(t, "release_date: \"2026-12-02\"\n")); err != nil {
+			t.Fatalf("expected quoted date to pass, got %v", err)
+		}
+	})
+	t.Run("unquoted timestamp passes format date-time when asserted", func(t *testing.T) {
+		if err := validate(t, filepath.Join(dir, "schema.yaml"), true, decodeLayer(t, "released_at: 2026-12-02T10:30:00-05:00\n")); err != nil {
+			t.Fatalf("expected unquoted date-time to pass, got %v", err)
+		}
+	})
+	t.Run("unquoted date fails format date under draft-07 without the flag", func(t *testing.T) {
+		err := validate(t, filepath.Join(dir, "draft07.yaml"), false, decodeLayer(t, "release_date: 2026-12-02\n"))
+		if ve := asValidationError(t, err); !hasViolation(ve, "/release_date", "") {
+			t.Errorf("expected a violation at /release_date, got %+v", ve.Violations)
+		}
+	})
+}
+
+func TestValidate_UnquotedDateConstMatchesUnquotedDate(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"schema.yaml": "type: object\nproperties:\n  release_date: { const: 2026-12-02 }\n"})
+	if err := validate(t, filepath.Join(dir, "schema.yaml"), false, decodeLayer(t, "release_date: 2026-12-02\n")); err != nil {
+		t.Fatalf("expected unquoted const date to match unquoted layer date, got %v", err)
 	}
 }
 

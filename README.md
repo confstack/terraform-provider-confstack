@@ -158,7 +158,7 @@ YAML files are processed as [Go templates](https://pkg.go.dev/text/template) bef
 
 ### `var "KEY"` — inject a variable
 
-Looks up `KEY` in `variables`, then falls back to the OS environment. Errors if the key is missing in both. Outputs a JSON-encoded string (safe for YAML contexts).
+Looks up `KEY` in `variables`, then falls back to the OS environment. Errors if the key is missing in both. Inserts the raw value as text; YAML then types it like any other scalar, so `PORT=8080` becomes the number 8080. Quote the expression (`"{{ var "KEY" }}"`) to keep the value a string.
 
 ```yaml
 network:
@@ -183,6 +183,18 @@ name: {{ var "SERVICE_NAME" | lower | replace "_" "-" }}
 ```
 
 > **Note:** Sprig's `env "KEY"` function also reads OS environment variables directly, but it returns an empty string if the key is missing (no error) and does not consult the `variables` map. Prefer `var "KEY"` for consistent error handling.
+
+---
+
+## How values are typed
+
+confstack reads YAML exactly as [go-yaml v4](https://github.com/yaml/go-yaml) does and adds no typing rules of its own. Unquoted scalars are typed by the library, which can surprise: `0012` is the number 10, `1_000` is 1000, `yes` and `on` stay strings, an unknown tag such as `!Ref X` is dropped (leaving `"X"`), and integers wider than 64 bits become approximate. **Quote a value to keep it as text.**
+
+On top of the library, confstack only converts what Terraform cannot hold as is:
+
+- **Timestamps** (an unquoted `2026-12-02`, as a value or a key) become RFC 3339 strings: `"2026-12-02T00:00:00Z"`. Fractional seconds and offsets are kept.
+- **Numbers** arrive exactly: 64-bit integers without rounding, decimals as written (`1.10` is `1.1`), and `.inf` as infinity.
+- **`.nan`** fails the read with a parse error, because Terraform numbers cannot represent NaN.
 
 ---
 
@@ -336,7 +348,7 @@ configuration does not match schema "./schemas/blueprint.yaml" (2 violations):
 
 **Schema format and dialect.** Schemas may be JSON or YAML. Draft 2020-12 is used unless the schema declares another `$schema` (draft-04, -06, -07, 2019-09).
 
-**`format`.** In 2019-09 and 2020-12, `format` is an annotation by default and is not checked. Set `schema_format_assertion = true` to enforce it. (Draft-07 and earlier schemas assert `format` even without the flag.)
+**`format`.** In 2019-09 and 2020-12, `format` is an annotation by default and is not checked. Set `schema_format_assertion = true` to enforce it. (Draft-07 and earlier schemas assert `format` even without the flag.) An unquoted date such as `2026-12-02` reaches the schema as the date-time `"2026-12-02T00:00:00Z"`, so it fails `format: date` wherever `format` is asserted; quote dates you validate with `format: date`.
 
 **`$ref`.** References resolve to local files, relative to the schema that contains them (`$ref: ./common/network.yaml`, `$ref: ../shared/tags.json`). Remote `http(s)` references are rejected — a plan never fetches validation rules over the network.
 

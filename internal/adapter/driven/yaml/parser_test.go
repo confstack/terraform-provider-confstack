@@ -198,3 +198,79 @@ ports:
 		t.Fatalf("expected ParseError, got %T: %v", err, err)
 	}
 }
+
+func parseOne(t *testing.T, src, file string) map[string]any {
+	t.Helper()
+	docs, err := yamlAdapter.NewParser().ParseMultiDoc(context.Background(), []byte(src), file)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(docs) != 1 {
+		t.Fatalf("expected 1 document, got %d", len(docs))
+	}
+	return docs[0]
+}
+
+func TestParser_Timestamps(t *testing.T) {
+	t.Run("unquoted date", func(t *testing.T) {
+		doc := parseOne(t, "release_date: 2026-12-02\n", "base.yaml")
+		if got := doc["release_date"]; got != "2026-12-02T00:00:00Z" {
+			t.Errorf("release_date = %#v", got)
+		}
+	})
+	t.Run("fractional seconds and offset are kept", func(t *testing.T) {
+		doc := parseOne(t, "cutover: 2026-12-02T10:00:00.50+02:00\n", "base.yaml")
+		if got := doc["cutover"]; got != "2026-12-02T10:00:00.5+02:00" {
+			t.Errorf("cutover = %#v", got)
+		}
+	})
+	t.Run("dates inside a list", func(t *testing.T) {
+		doc := parseOne(t, "holidays: [2026-12-25, 2027-01-01]\n", "base.yaml")
+		list, ok := doc["holidays"].([]any)
+		if !ok || len(list) != 2 || list[0] != "2026-12-25T00:00:00Z" || list[1] != "2027-01-01T00:00:00Z" {
+			t.Errorf("holidays = %#v", doc["holidays"])
+		}
+	})
+	t.Run("date as a nested mapping key", func(t *testing.T) {
+		doc := parseOne(t, "releases:\n  2026-12-02: v1.4.0\n", "base.yaml")
+		releases, ok := doc["releases"].(map[string]any)
+		if !ok || releases["2026-12-02T00:00:00Z"] != "v1.4.0" {
+			t.Errorf("releases = %#v", doc["releases"])
+		}
+	})
+	t.Run("date as a top-level key", func(t *testing.T) {
+		doc := parseOne(t, "2026-12-02: frozen\n", "base.yaml")
+		if got := doc["2026-12-02T00:00:00Z"]; got != "frozen" {
+			t.Errorf("doc = %#v", doc)
+		}
+	})
+}
+
+func TestParser_NaN(t *testing.T) {
+	for name, src := range map[string]string{
+		"NaN value":       "value: .nan\n",
+		"NaN inside list": "values: [1, .NaN]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := yamlAdapter.NewParser().ParseMultiDoc(context.Background(), []byte(src), "base.yaml")
+			var pe *domain.ParseError
+			if !errors.As(err, &pe) {
+				t.Fatalf("expected ParseError, got %T: %v", err, err)
+			}
+			if pe.FilePath != "base.yaml" || pe.Detail != "NaN is not supported" {
+				t.Errorf("ParseError = %+v", pe)
+			}
+		})
+	}
+}
+
+func TestParser_TopLevelNonStringKey(t *testing.T) {
+	_, err := yamlAdapter.NewParser().ParseMultiDoc(context.Background(), []byte("8080: http\n"), "base.yaml")
+	var pe *domain.ParseError
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected ParseError, got %T: %v", err, err)
+	}
+	if pe.FilePath != "base.yaml" || pe.Detail != "map contains non-string key" {
+		t.Errorf("ParseError = %+v", pe)
+	}
+}

@@ -58,7 +58,7 @@ Steps 1–3 run per layer, in one loop:
 
 1. **Load** — Read each layer file; a missing file respects `on_missing_layer: error|warn|skip` (`error` → `LayerNotFoundError`)
 2. **Template** — Process each layer as Go template; `{{ var "KEY" }}` from the variables map, falling back to OS env; `{{ secret "KEY" }}` replaced with a SHA256 sentinel (`__CONFSTACK_SECRET_<hex>__`); a UUID nonce is generated per `Resolve()` call so sentinels differ across runs (prevents cross-run collisions); Sprig functions available
-3. **Parse** — Multi-document YAML (supports `---` separators); every document must be a map at the top level
+3. **Parse** — Multi-document YAML (supports `---` separators) via `go.yaml.in/yaml/v4`, whose scalar typing is used as is; every document must be a map at the top level. The parser then normalizes the library's output: maps become string-keyed (timestamp keys included), timestamps become RFC 3339 strings (`time.RFC3339Nano`), and NaN is a `ParseError`
 
 Then, over the accumulated layers:
 
@@ -100,7 +100,7 @@ Single read-only data source: `confstack_layered_config`. No managed resources.
 
 - `adapter/driving/terraform/provider.go` — Provider registration, dependency injection
 - `adapter/driving/terraform/data_config.go` — Data source schema + `Read()` implementation
-- `adapter/driving/terraform/mapper.go` — `map[string]any` ↔ Terraform Dynamic/attr.Value conversion
+- `adapter/driving/terraform/mapper.go` — `map[string]any` ↔ Terraform Dynamic/attr.Value conversion; every number becomes an exact `types.NumberValue` (floats via their shortest decimal)
 
 ## Testing Layout
 
@@ -122,7 +122,7 @@ All errors live in `internal/domain/errors.go`. Key types:
 | `TemplateRenderError` | Go template parsing or execution failure |
 | `LayerNotFoundError` | Layer file missing and `on_missing_layer = "error"` |
 | `NoGlobMatchError` | Glob pattern matched no files and `on_missing_layer = "error"` |
-| `ParseError` | Invalid YAML, non-map top-level document, or a non-string key in a nested map |
+| `ParseError` | Invalid YAML, non-map top-level document, a non-string (non-timestamp) key at any depth, or a NaN value |
 | `FileReadError` | `os.ReadFile` failed on a layer that exists |
 | `SchemaLoadError` | `schema_file` (or a `$ref` it uses) is missing, unparseable, invalid, remote, or an unsupported dialect — always fatal, ignores `on_missing_layer` |
 | `SchemaValidationError` | Resolved config violates the schema; carries every `SchemaViolation` (JSON Pointer + keyword location), secrets redacted |

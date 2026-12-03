@@ -73,15 +73,13 @@ func fileURLToPath(u *url.URL) string {
 	return p
 }
 
-// timesToStrings returns a copy of v in which every time.Time is replaced by the text it was most
-// likely written as: a bare date ("2026-12-02") when it is midnight UTC, RFC 3339 otherwise. This
-// keeps `type: string`, `format: date`, and `format: date-time` working on unquoted YAML scalars.
+// timesToStrings returns a copy of v in which every time.Time is replaced by its RFC 3339 text, with
+// fractional seconds only when present (time.RFC3339Nano). This is the same form the layer parser
+// gives timestamps, so an unquoted date in a schema (`const: 2026-12-02`) still equals the same
+// unquoted date in a layer: both become "2026-12-02T00:00:00Z".
 func timesToStrings(v any) any {
 	switch val := v.(type) {
 	case time.Time:
-		if val.Location() == time.UTC && val.Equal(val.Truncate(24*time.Hour)) {
-			return val.Format(time.DateOnly)
-		}
 		return val.Format(time.RFC3339Nano)
 	case map[string]any:
 		out := make(map[string]any, len(val))
